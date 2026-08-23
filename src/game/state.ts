@@ -1,0 +1,96 @@
+import { GAME_CONFIG } from './config';
+import { createMarket } from './market';
+import { createCompany, resetBuildingIds } from './company';
+import { createShareLedger } from './stocks';
+import { hashSeed } from './rng';
+import type { GameState, Tunables } from './types';
+import { BOT_ID, COMMODITIES, PLAYER_ID } from './types';
+
+export function defaultTunables(): Tunables {
+  return {
+    tradeImpact: GAME_CONFIG.market.tradeImpact,
+    npcDemandMultiplier: 1,
+    startingPriceSigma: GAME_CONFIG.market.startingPriceSigma,
+    botDecisionInterval: GAME_CONFIG.ai.decisionIntervalSeconds,
+    botAggression: GAME_CONFIG.ai.aggression,
+  };
+}
+
+/**
+ * Builds a fresh match. Same seed + same tunables + same inputs must reproduce
+ * the same match (BUILD_SPEC §19), so nothing here may read the clock or
+ * Math.random.
+ */
+export function createGame(seed: string, tunables: Partial<Tunables> = {}): GameState {
+  resetBuildingIds();
+
+  const merged: Tunables = { ...defaultTunables(), ...tunables };
+  const rngHolder = { rngState: hashSeed(seed) };
+  const market = createMarket(rngHolder, merged.startingPriceSigma);
+
+  const companies = [
+    createCompany(PLAYER_ID, 'Your company', false),
+    createCompany(BOT_ID, 'Rival', true),
+  ];
+
+  // Stagger decision cadences so simultaneous bots do not act as one mind on an
+  // identical view of the market. Deterministic, and it also matters for the
+  // headless bot-vs-bot batches.
+  const bots = companies.filter((c) => c.isBot);
+  bots.forEach((c, i) => {
+    c.nextDecisionAt = (i / Math.max(1, bots.length)) * merged.botDecisionInterval;
+  });
+
+  return {
+    seed,
+    rngState: rngHolder.rngState,
+    time: 0,
+    tick: 0,
+    market,
+    companies,
+    shares: createShareLedger(companies),
+    tunables: merged,
+    over: false,
+    result: null,
+    events: [],
+  };
+}
+
+/**
+ * Compact fingerprint of everything the simulation owns. Used by the acceptance
+ * tests to compare two runs; float formatting is fixed so 1x and 20x runs
+ * compare exactly.
+ */
+export function fingerprint(state: GameState): string {
+  const parts: string[] = [
+    state.seed,
+    state.tick.toFixed(0),
+    state.time.toFixed(4),
+    state.rngState.toFixed(0),
+  ];
+
+  for (const c of [...COMMODITIES].sort()) {
+    parts.push(`p:${c}=${state.market.price[c].toFixed(6)}`);
+  }
+
+  for (const company of state.companies) {
+    parts.push(`${company.id}:cash=${company.cash.toFixed(6)}`);
+    parts.push(`${company.id}:hq=${company.hqLevel}`);
+    parts.push(`${company.id}:pivots=${company.pivots}`);
+    for (const c of [...COMMODITIES].sort()) {
+      parts.push(`${company.id}:${c}=${company.inventory[c].toFixed(6)}`);
+    }
+    parts.push(
+      `${company.id}:slots=${company.slots.map((s) => (s ? s.type : '-')).join(',')}`,
+    );
+  }
+
+  for (const [target, book] of Object.entries(state.shares).sort()) {
+    for (const [holder, count] of Object.entries(book).sort()) {
+      parts.push(`s:${target}/${holder}=${count}`);
+    }
+  }
+
+  parts.push(`over=${state.over}`, `winner=${state.result?.winnerId ?? '-'}`);
+  return parts.join('|');
+}
