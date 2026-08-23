@@ -61,6 +61,41 @@ export interface MarketState {
   telemetry: Record<Commodity, CommodityTelemetry>;
 }
 
+/**
+ * Per-company strategy weights for the bot.
+ *
+ * Two bots on identical weights converge on identical play, which hides whether
+ * any line is dominant and stops a valuation lead from ever forming. These are
+ * the dials that let one company play a recognisably different game from
+ * another, so a round-robin can measure what beats what.
+ */
+export interface BotStrategy {
+  name: string;
+  /** Multiplier on a candidate building's score, by type. 1 is neutral. */
+  bias: Partial<Record<BuildingType, number>>;
+  /** Penalty per unit of input the candidate must buy on the open market. */
+  riskPenaltyPerInput: number;
+  /** Build cost is charged against a candidate over this many seconds. */
+  capitalAmortizeSeconds: number;
+  /** Cash held back rather than committed to buildings. */
+  cashReserve: number;
+  /** 0 pure economy, 1 buys shares whenever it can. */
+  aggression: number;
+  /** Multiple of an upgrade's cash cost the bot wants before saving metal for it. */
+  hqSaveCashRatio: number;
+  /** Seconds of its own consumption the bot keeps before selling the surplus. */
+  excessStockSeconds: number;
+}
+
+/**
+ * A standing instruction to keep `keep` units of a commodity and sell anything
+ * above that as it arrives (BUILD_SPEC §9, "optional automation").
+ */
+export interface StandingOrder {
+  enabled: boolean;
+  keep: number;
+}
+
 export interface ActionLogEntry {
   time: number;
   text: string;
@@ -89,8 +124,15 @@ export interface Company {
   log: ActionLogEntry[];
   /** Commodities the company failed to source this tick (passive consumption). */
   shortages: Commodity[];
+  /** Per-commodity automation. Disabled by default, so a company that never
+   *  touches it behaves exactly as it did before standing orders existed. */
+  standingOrders: Record<Commodity, StandingOrder>;
+  /** Cumulative cash raised by standing orders, per commodity. Display only. */
+  autoSold: Ledger;
   /** Bot-only scheduling state. */
   nextDecisionAt: number;
+  /** Bot-only strategy weights. */
+  strategy: BotStrategy;
   /** Simulated time of this company's last share purchase; -Infinity if none. */
   lastShareBuyAt: number;
   /** Set when this company has been taken over. */

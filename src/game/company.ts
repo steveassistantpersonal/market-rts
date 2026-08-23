@@ -1,5 +1,6 @@
-import { GAME_CONFIG } from './config';
+import { GAME_CONFIG, baselineStrategy } from './config';
 import { emptyLedger, marketBuy, marketSell, quoteBuy } from './market';
+import { emptyStandingOrders } from './orders';
 import type { BuildingType, Commodity, Company, GameState } from './types';
 import { COMMODITIES } from './types';
 
@@ -24,7 +25,10 @@ export function createCompany(id: string, name: string, isBot: boolean): Company
     treasury: 0,
     log: [],
     shortages: [],
+    standingOrders: emptyStandingOrders(),
+    autoSold: emptyLedger(),
     nextDecisionAt: 0,
+    strategy: baselineStrategy(),
     lastShareBuyAt: Number.NEGATIVE_INFINITY,
     takenOverBy: null,
   };

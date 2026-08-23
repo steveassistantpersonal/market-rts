@@ -1,4 +1,4 @@
-import type { BuildingDef, BuildingType, Commodity, Ledger } from './types';
+import type { BotStrategy, BuildingDef, BuildingType, Commodity, Ledger } from './types';
 
 /**
  * Single source of truth for every balance value (AGENT_BRIEF rule 3).
@@ -22,8 +22,15 @@ export const GAME_CONFIG = {
     /** SPEC §20 */
     tickSeconds: 0.1,
     debugSpeeds: [1, 5, 20, 100],
-    /** Safety net so headless batches terminate. Not a designed victory path. */
-    maxMatchSeconds: 1500,
+    /**
+     * The final whistle, and a designed victory path rather than a safety net.
+     * Two evenly matched companies can reach it with neither able to afford a
+     * takeover, which is a legitimate outcome; the match is then decided on
+     * valuation. This is what allows the opening lock on hostile purchases to
+     * be zero: something has to end the match, but it does not have to be the
+     * same thing that decides when the endgame may start.
+     */
+    maxMatchSeconds: 900,
   },
 
   market: {
@@ -105,6 +112,30 @@ export const GAME_CONFIG = {
     tradeSizes: [10, 50],
   },
 
+  trading: {
+    /**
+     * Standing sell orders (SPEC §9 lists "optional automation" as a later
+     * addition to buy/sell).
+     *
+     * An order liquidates at a bounded rate rather than dumping the whole
+     * position, so enabling one on a large stockpile is a decision with a cost
+     * rather than a free exit. The cap tracks the company's own output, so a
+     * standing order can always keep up with what its buildings make:
+     *   rate = max(minRate, ownProductionOfThatCommodity * overshoot)
+     */
+    standingOrderMinRate: 2,
+    standingOrderOvershoot: 1.5,
+    /** Steps the keep-threshold spinner moves in. */
+    standingOrderKeepStep: 5,
+    /**
+     * When an order is switched on with a keep of zero on a commodity the
+     * company consumes, the threshold is seeded with this many seconds of its
+     * own draw. Otherwise the order sells the ore its Metal Works is about to
+     * buy straight back, and the company pays slippage twice for nothing.
+     */
+    standingOrderKeepSeconds: 15,
+  },
+
   /** SPEC §3. Rates are per simulated second. */
   buildings: {
     oreMine: {
@@ -158,19 +189,34 @@ export const GAME_CONFIG = {
     takeoverShares: 3,
     /** SPEC §14 */
     debtValuationMultiplier: 1.5,
-    /** Floor so a bankrupt company cannot be bought for nothing. */
-    minSharePrice: 250,
+    /**
+     * TUNED. Floor under the share price, and the gate on the whole endgame.
+     *
+     * A company's cash equals its valuation at kick-off, so with a low floor a
+     * takeover is exactly affordable in minute one and the match has to be held
+     * open by a timer. At $3,000 a full takeover costs more than anyone starts
+     * with, and the floor stops binding once a company is worth about $15,000,
+     * so the endgame opens when the economy has actually produced something
+     * rather than when the clock says so. A company that grows faster reaches
+     * that point sooner, which is the intended pressure.
+     *
+     * It also still does its original job of stopping a bankrupt company from
+     * being bought for nothing.
+     */
+    minSharePrice: 3_000,
     /**
      * TUNED, not in SPEC. Each further share in the same target costs
      * premium^(shares already held).
      *
-     * At 2.0 a full hostile takeover costs (1 + 2 + 4) = 7 base shares, i.e.
-     * about 1.4x the target's entire valuation in ready cash. That is the whole
-     * point: early on both companies are all-cash and equal, so without a steep
-     * ramp anyone can buy anyone out at minute one. The ramp means a takeover
-     * has to be paid for out of a real economic lead.
+     * At 1.65 a full takeover costs (1 + 1.65 + 2.72) = 5.37 base shares. Held
+     * against the floor above, that is more than a company starts with, so the
+     * ramp and the floor together do the job the opening timer used to do.
+     *
+     * Raising it further makes takeovers rarer rather than later: at 1.8 only
+     * 35% of evenly matched games ended in one, against 60% here, and the
+     * archetype win spread widened by 18 points.
      */
-    hostilePremium: 1.5,
+    hostilePremium: 1.65,
     selfPremium: 1.3,
     /**
      * TUNED, not in SPEC. SPEC §15 anticipates that self-buying can create a
@@ -188,17 +234,15 @@ export const GAME_CONFIG = {
      */
     purchaseCooldownSeconds: 25,
     /**
-     * Opening lock on hostile purchases.
+     * Opening lock on hostile purchases. Retired, and kept only as a knob.
      *
-     * Read the note in docs/FINDINGS.md before touching this. Batch runs show
-     * match length tracks this number almost exactly, because a company's
-     * cash-to-value ratio peaks at t=0 and only falls: the cheapest moment to
-     * buy a rival is the first second of the match, and nothing in Milestones
-     * A-E ever makes a company progressively more vulnerable again. Debt
-     * (Milestone F) is the system the spec intends for that job. Until it
-     * lands, this lock is what holds the match in the 8-15 minute band.
+     * This used to be 480 and it set match length almost one-for-one: batch
+     * runs moved the median from 5.8 to 8.1 to 10.1 minutes as it went 180 to
+     * 300 to 480. The endgame was on a clock rather than earned. The share
+     * price floor plus the premium ramp now gate it economically instead, and
+     * the final whistle ends matches nobody can win outright. Leave at 0.
      */
-    hostileUnlockSeconds: 480,
+    hostileUnlockSeconds: 0,
   },
 
   ai: {
@@ -239,6 +283,70 @@ export const GAME_CONFIG = {
     maxEntries: 40,
   },
 } as const;
+
+/**
+ * The neutral strategy. Numerically identical to the ai block above, so a
+ * company left on this plays exactly as the bot always has.
+ */
+export function baselineStrategy(): BotStrategy {
+  return {
+    name: 'balanced',
+    bias: {},
+    riskPenaltyPerInput: GAME_CONFIG.ai.riskPenaltyPerInput,
+    capitalAmortizeSeconds: GAME_CONFIG.ai.capitalAmortizeSeconds,
+    cashReserve: GAME_CONFIG.ai.cashReserve,
+    aggression: GAME_CONFIG.ai.aggression,
+    hqSaveCashRatio: GAME_CONFIG.ai.hqSaveCashRatio,
+    excessStockSeconds: GAME_CONFIG.ai.excessStockSeconds,
+  };
+}
+
+/**
+ * Recognisably different ways to play, expressed only as weights on the one bot.
+ * No archetype gets rules the others do not have, so a win rate difference is a
+ * statement about the game rather than about who got the better code.
+ */
+export const ARCHETYPES: Record<string, Partial<BotStrategy>> = {
+  /** Digs and sells. Avoids anything with a supply chain. */
+  extractor: {
+    name: 'extractor',
+    bias: { oreMine: 1.25, waterPump: 1.25, powerPlant: 1.2, metalWorks: 0.7, farm: 0.7 },
+    riskPenaltyPerInput: 3.0,
+  },
+  /** Lives off the processing margin and accepts buying its inputs. */
+  processor: {
+    name: 'processor',
+    bias: { metalWorks: 1.35, farm: 1.3, oreMine: 0.9, waterPump: 0.9 },
+    riskPenaltyPerInput: 0.2,
+  },
+  /** Builds little, holds stock, sells into strength. */
+  trader: {
+    name: 'trader',
+    cashReserve: 3_000,
+    excessStockSeconds: 45,
+    capitalAmortizeSeconds: 70,
+  },
+  /** Buys capacity as early as it can and worries about filling it later. */
+  expander: {
+    name: 'expander',
+    hqSaveCashRatio: 1.0,
+    capitalAmortizeSeconds: 220,
+    cashReserve: 250,
+  },
+  /** Keeps its powder dry for the share market. */
+  raider: {
+    name: 'raider',
+    aggression: 1.0,
+    cashReserve: 2_500,
+    capitalAmortizeSeconds: 80,
+  },
+};
+
+export function makeStrategy(name: keyof typeof ARCHETYPES | 'balanced'): BotStrategy {
+  const base = baselineStrategy();
+  if (name === 'balanced') return base;
+  return { ...base, ...ARCHETYPES[name] };
+}
 
 export type GameConfig = typeof GAME_CONFIG;
 

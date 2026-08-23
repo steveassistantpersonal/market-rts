@@ -57,8 +57,8 @@ function horizonPrice(
 }
 
 /** Capital cost of a slot, spread over the horizon the bot plans against. */
-function amortizedCapital(cost: number): number {
-  return cost / GAME_CONFIG.ai.capitalAmortizeSeconds;
+function amortizedCapital(company: Company, cost: number): number {
+  return cost / company.strategy.capitalAmortizeSeconds;
 }
 
 /**
@@ -74,6 +74,7 @@ function scoreCandidate(
   opts: { existing?: boolean; replacing?: BuildingType } = {},
 ): number {
   const def = GAME_CONFIG.buildings[type];
+  const strategy = company.strategy;
   let score = 0;
 
   for (const [c, rate] of Object.entries(def.outputs) as [Commodity, number][]) {
@@ -90,24 +91,29 @@ function scoreCandidate(
   for (const [c, rate] of Object.entries(def.inputs) as [Commodity, number][]) {
     exposedInput += Math.max(0, rate - (own[c] ?? 0));
   }
-  score -= exposedInput * GAME_CONFIG.ai.riskPenaltyPerInput;
+  score -= exposedInput * strategy.riskPenaltyPerInput;
 
   if (!opts.existing) {
-    score -= amortizedCapital(def.buildCost);
+    score -= amortizedCapital(company, def.buildCost);
     if (opts.replacing) {
       // Tearing out a slot only returns the demolish refund; the rest is burned.
       const sunk =
         GAME_CONFIG.buildings[opts.replacing].buildCost *
         (1 - GAME_CONFIG.company.demolishRefund);
-      score -= amortizedCapital(sunk);
+      score -= amortizedCapital(company, sunk);
     }
   }
+
+  // Taste, applied last so it tilts a close call without overriding a clear
+  // loss. A biased bot still refuses a building that is plainly unprofitable.
+  const bias = strategy.bias[type];
+  if (bias !== undefined && score > 0) score *= bias;
 
   return score;
 }
 
 function affordableCash(company: Company): number {
-  return company.cash - GAME_CONFIG.ai.cashReserve;
+  return company.cash - company.strategy.cashReserve;
 }
 
 /**
@@ -118,14 +124,14 @@ function affordableCash(company: Company): number {
 function metalReserve(company: Company): number {
   const cost = hqUpgradeCost(company);
   if (!cost) return 0;
-  if (company.cash < cost.cash * GAME_CONFIG.ai.hqSaveCashRatio) return 0;
+  if (company.cash < cost.cash * company.strategy.hqSaveCashRatio) return 0;
   return cost.metal;
 }
 
 /** SPEC §12 step 5. Sells roughly what it makes, rather than dumping in blocks. */
 function sellExcess(state: GameState, company: Company): void {
   const cons = consumptionRates(company);
-  const keep = GAME_CONFIG.ai.excessStockSeconds;
+  const keep = company.strategy.excessStockSeconds;
   const batch = GAME_CONFIG.ai.tradeSize;
   const holdMetal = metalReserve(company);
 
@@ -209,7 +215,7 @@ function manageHq(state: GameState, company: Company): void {
   if (!cost) return;
   // Only buy capacity when every current slot is working and cash survives it.
   if (freeSlotIndex(company) >= 0) return;
-  if (company.cash - cost.cash < GAME_CONFIG.ai.cashReserve * 2) return;
+  if (company.cash - cost.cash < company.strategy.cashReserve * 2) return;
 
   // Top up the metal from the market if the bot cannot smelt enough itself.
   // Buying it is meant to be an option, not a trap, so it only does so when the
@@ -218,7 +224,7 @@ function manageHq(state: GameState, company: Company): void {
     const missing = cost.metal - company.inventory.metal;
     if (missing > GAME_CONFIG.ai.maxMetalTopUp) return;
     const quoted = quoteBuy(state, 'metal', missing);
-    if (quoted > company.cash - cost.cash - GAME_CONFIG.ai.cashReserve * 2) return;
+    if (quoted > company.cash - cost.cash - company.strategy.cashReserve * 2) return;
     companyBuy(state, company, 'metal', missing);
     logAction(state, company, `Bought ${missing.toFixed(0)} metal for the HQ upgrade`);
   }
@@ -228,7 +234,12 @@ function manageHq(state: GameState, company: Company): void {
 }
 
 function manageShares(state: GameState, company: Company): void {
-  const aggression = state.tunables.botAggression;
+  // The session slider scales every bot; an archetype shifts one of them
+  // relative to the others.
+  const aggression = Math.min(
+    1,
+    state.tunables.botAggression * (company.strategy.aggression / GAME_CONFIG.ai.aggression),
+  );
   const rivals = state.companies.filter((c) => c.id !== company.id && !c.takenOverBy);
 
   // Defence first: if someone is closing in, take a share off the float.

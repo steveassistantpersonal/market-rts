@@ -1,7 +1,10 @@
 import { GAME_CONFIG } from './config';
 import { applyExternalDemand, recordMarketTelemetry } from './market';
 import { runProduction } from './production';
+import { runStandingOrders } from './orders';
 import { runBot } from './ai';
+import { companyValue } from './company';
+import { shuffledIndices } from './rng';
 import type { GameState } from './types';
 
 /**
@@ -19,17 +22,27 @@ export function step(state: GameState): void {
 
   const dt = TICK;
 
-  // Order is fixed and part of the contract: production first, so the goods a
-  // building makes this tick are on the books before anyone trades them.
-  for (const company of state.companies) {
-    if (company.takenOverBy) continue;
-    runProduction(state, company, dt);
-  }
+  // Which company acts first is redrawn every tick. Going first means buying
+  // inputs before anyone has moved the price; going last means deciding on
+  // fresher numbers. Either way a fixed order is a standing advantage, so it is
+  // shuffled from the seeded stream: deterministic, and fair in expectation.
+  const order = shuffledIndices(state, state.companies.length);
+  const acting = order.map((i) => state.companies[i]).filter((c) => !c.takenOverBy);
+
+  // Phase order within a tick is fixed and part of the contract: production
+  // first, so the goods a building makes this tick are on the books before
+  // anyone trades them.
+  for (const company of acting) runProduction(state, company, dt);
+
+  // Standing orders next, so goods made this tick can leave on the same tick and
+  // a player who has automated their selling is not a tick behind the bot.
+  // A company with every order switched off does no work here.
+  for (const company of acting) runStandingOrders(state, company, dt);
 
   applyExternalDemand(state, dt);
 
-  for (const company of state.companies) {
-    if (company.isBot && !company.takenOverBy) runBot(state, company.id);
+  for (const company of acting) {
+    if (company.isBot) runBot(state, company.id);
   }
 
   recordMarketTelemetry(state, dt);
@@ -42,17 +55,32 @@ export function step(state: GameState): void {
   }
 }
 
+/**
+ * The whistle. Two evenly matched companies can legitimately reach the end
+ * without either being able to afford a takeover, so the match is decided on
+ * valuation instead of running forever.
+ *
+ * This replaces the opening lock on hostile purchases. That lock set match
+ * length almost exactly, which meant the endgame was on a clock rather than
+ * earned; a scoreline finish ends the match without deciding when it ends.
+ */
 function endOnTime(state: GameState): void {
-  // Safety net only. A match reaching this is a balance failure, not a design.
   const alive = state.companies.filter((c) => !c.takenOverBy);
+  let winner = alive[0] ?? null;
+  for (const company of alive) {
+    if (!winner || companyValue(state, company) > companyValue(state, winner)) winner = company;
+  }
   state.over = true;
   state.result = {
-    winnerId: alive.length ? alive[0].id : null,
+    winnerId: winner?.id ?? null,
     loserId: null,
     reason: 'timeLimit',
     time: state.time,
   };
-  state.events.push({ time: state.time, text: 'Match hit the time limit' });
+  state.events.push({
+    time: state.time,
+    text: winner ? `${winner.name} led on valuation at the final whistle` : 'Match ended',
+  });
 }
 
 export function runTicks(state: GameState, ticks: number): void {

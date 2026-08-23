@@ -174,11 +174,19 @@ function showResult(): void {
         ? won
           ? 'You took over the rival'
           : 'Your company was taken over'
-        : 'Time limit reached',
+        : won
+          ? 'You led on valuation at the whistle'
+          : 'The rival led on valuation at the whistle',
     ),
   );
   card.appendChild(
-    el('p', undefined, `Match length ${clockTime(state.result.time)} (target 8:00–15:00).`),
+    el(
+      'p',
+      undefined,
+      state.result.reason === 'takeover'
+        ? `Takeover at ${clockTime(state.result.time)}.`
+        : 'Neither company could afford a takeover, so the match was decided on valuation.',
+    ),
   );
 
   const table = el('div', 'result-table');

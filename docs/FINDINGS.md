@@ -5,9 +5,13 @@ the simulation, not from reading the spec. Numbers cited are from
 `npm run lab -- 60 1500` and `npm run verify` at the committed config.
 
 The short version: the market model works and is legible, production pivots
-happen, and matches land in the 8–15 minute band. Two things in the spec do not
-survive contact with the simulation, and one of them is load-bearing for
-Milestone I.
+happen, and the endgame is now earned rather than scheduled. Two things in the
+spec do not survive contact with the simulation. One open failure remains, and
+it is strategic viability rather than anything in the market itself.
+
+Findings 3, 11 and 12 were revised after further measurement. Where an earlier
+conclusion turned out to be wrong, the correction is in the text rather than a
+quiet edit, because the wrong turn is itself worth knowing about.
 
 ---
 
@@ -53,34 +57,57 @@ price" is exactly true and a player can learn it.
 
 ---
 
-## 3. The takeover pressure curve runs backwards — this is the important one
+## 3. The takeover was on a clock. It is not any more.
 
-A company's ready cash is at its maximum in the first second of the match and
-falls from there as cash converts into buildings, inventory and HQ levels. Share
-price tracks valuation. So the cheapest moment to buy out a rival is the opening,
-and it gets harder from then on. Nothing in Milestones A–E makes a company
-*progressively more vulnerable*.
+**The original problem.** A company's ready cash is at its maximum in the first
+second of a match and falls from there as cash turns into buildings, inventory
+and HQ levels. Share price tracks valuation. So the cheapest moment to buy out a
+rival was the opening, and it got harder from then on. Match length tracked
+`hostileUnlockSeconds` almost one for one: median 5.8 minutes at 180, 8.1 at 300,
+10.1 at 480. Remove the lock and 144 of 150 matches finished inside three
+minutes. The endgame was not earned, it was scheduled.
 
-The sweep in `scripts/sweep.ts` shows the consequence sharply. Across the whole
-premium × bot-aggression grid, outcomes were bimodal: either takeovers landed
-inside two minutes, or they never landed at all. There was no setting that
-produced takeovers at minute ten as a consequence of the economy.
+Raising the premium ramp does not fix this on its own. At kick-off cash *equals*
+valuation, so making parity unaffordable requires roughly a 1.4x lead, and in
+batch runs a lead that size never appeared (see finding 11).
 
-**Current stopgap:** `stocks.hostileUnlockSeconds = 480`. Hostile purchases are
-locked for the first eight minutes. With that lock, 59/60 bot-vs-bot matches end
-in takeover with a median of 10.7 minutes and 53/59 inside the target band. But
-be honest about what that number means: **match length currently tracks the lock,
-not the economy.** Moving the lock moves the median almost one-for-one.
+**The fix, in two parts.**
 
-**The real fix is Milestone F.** SPEC §16 already contains the missing system:
-debt lowers valuation, compounds, and "excessive debt creates takeover
-vulnerability". That is precisely a mechanism that makes a company *more* buyable
-the longer it over-extends — the pressure curve the endgame needs. Milestone E
-was specified to be built before debt, and in isolation it has no engine.
+First, a floor under the share price: `stocks.minSharePrice`, raised from $250 to
+$3,000. A full takeover now costs more than a company starts with, so minute one
+is closed. The floor stops binding once a company is worth about $15,000, which
+it reaches by playing well, so the endgame opens when the economy has produced
+something rather than when the clock says so. A company that grows faster gets
+there sooner, which is the pressure the design wanted all along. The floor also
+still does its original job of stopping a bankrupt company being bought for
+nothing.
 
-Recommendation: build Milestone F next, then delete or greatly reduce
-`hostileUnlockSeconds` and re-run the sweep. If takeovers cluster around
-over-leveraged companies rather than around the clock, the endgame is real.
+Second, a final whistle at 15 minutes, decided on valuation. Two evenly matched
+companies can legitimately reach the end with neither able to afford a takeover.
+Before, that meant a match that never resolved: 28 of 120 even games ran past 20
+minutes. Something has to end the match, but it does not have to be the same
+thing that decides when the endgame may begin.
+
+`hostileUnlockSeconds` is now 0 and should stay there.
+
+**What it costs.** The tight 8-15 band the timer produced was an illusion; it
+clustered 114 of 180 matches into the two minutes right after the lock lifted.
+Real match length is a distribution now, and a wider one: median 8.4 minutes over
+120 even matches, 46 of 79 takeovers inside 8-15, the rest split between quicker
+wins and games that go to the whistle. Against mismatched opponents 12 of 574
+resolve inside three minutes, which reads as a blowout rather than a bug.
+
+The gain: the four-minute leader now wins 76.8% of matches between differing
+strategies, up from 71.7% under the timer, and nothing resolves before the
+economy has run.
+
+**On Milestone F.** The earlier recommendation here was to build debt next,
+because §16 makes debt the source of late-game vulnerability. Measurement does
+not support that any more. Buildings stall for want of inputs 0.70% of
+building-time, companies go short on food or power 0.73% of the time, and cash
+falls below $400 in 1.0% of company-time. Nobody is running out of money, so
+debt-as-lifeline is solving a problem the game does not have. If debt goes in, it
+should go in as leverage.
 
 ---
 
@@ -216,14 +243,100 @@ Against the go/no-go list in TASKS.md, on the evidence available so far:
 
 | Criterion | Status |
 |---|---|
-| Market movement is understandable | Likely. Price follows `sign(demand − supply)` and the panel shows both numbers. |
+| Market movement is understandable | Likely. Price follows `sign(demand - supply)` and the panel shows both numbers. |
 | Opportunities are temporary | Yes. Metal Works margin changed sign in 40/40 seeds, mean swing $126/s. |
 | Production pivots are common | Yes, arguably too common. ~20 per company per match. |
 | Opponent actions matter | Yes. Silencing the bot moves prices by up to 362% over three minutes on the same seed. |
-| Takeover creates tension | Not yet earned. See finding 3 — the tension is currently on a timer. |
-| Several strategies are viable | Partial. 20 distinct opening build sets, top opening 23%. But Metal Works is under-used (finding 7). |
+| Takeover creates tension | Now earned rather than timed (finding 3). The four-minute leader wins 76.8%. Whether it *feels* tense is a question for the 20 games. |
+| Several strategies are viable | **No.** 40.5 point spread across archetypes, four of six outside 40-60 (finding 13). |
 | The dashboard version is already enjoyable | Unanswered. Needs the 20 human games. |
 
-Two of seven are open and one of those is structural. My recommendation is to
-build Milestone F before running the 20-game go/no-go, because debt is what turns
-the endgame from a timer into a consequence.
+One of seven now fails outright and one is unanswerable without playing.
+
+The failing one is strategic viability, and the lever for it is the resource
+economy rather than the endgame: the price ladder still has a 2.13x return-on-
+capital spread, and Ore and Metal still have no recurring sink. Both are worked
+through in `docs/BALANCE.md`, including a derived config that narrows the slot
+spread from 10.6-29.0% to 17.5-21.5%.
+
+I would do that before the 20-game go/no-go, and would no longer put Milestone F
+ahead of it: the measurements in finding 3 show debt-as-lifeline is not needed.
+
+---
+
+## 11. Processing order was worth ten points of win rate
+
+Companies were processed in a fixed array order every tick. Acting first means
+buying your recipe inputs before anyone has pushed the price up; acting last
+means choosing on fresher numbers. Both are real edges, and one company had the
+same one for the whole match.
+
+Measured across 400 bot-vs-bot matches on identical rules, the company evaluated
+second won 59.2% of decided games (236 of 396, p = 0.0001). That is not noise and
+it silently biased every batch measurement taken before it was found.
+
+Fixed by drawing a fresh processing order from the seeded stream every tick,
+applied to production, standing orders and bot decisions alike. Re-measured at
+198 / 198. A `Fair` check in `npm run verify` holds it there.
+
+The earlier phase stagger in `state.ts` is retired. It broke the bots out of
+lockstep, which was its job, but it did so by permanently handing one of them the
+later and better-informed slot. A per-tick shuffle does the same job and is fair
+in expectation.
+
+---
+
+## 12. Two identical bots cannot measure this game
+
+Finding 8 said symmetric bots understate variance. It is worse than that: they
+make several of the questions unanswerable.
+
+Across 300 symmetric matches the median valuation gap at five minutes was 1.05x.
+Nothing in the batch was ever ahead, so nothing could show whether being ahead
+wins, whether a line is dominant, or whether a takeover can be earned. When I
+first measured "does money buy victory" against symmetric bots the answer looked
+like a weak 65%; conditioned on an actual lead, a 1.5x edge at five minutes wins
+93.8% and a 2x edge wins 100%. The conversion was never broken. The instrument
+could not see it.
+
+`npm run archetypes` fixes the instrument. Five strategy weightings plus the
+neutral one, played round-robin, all running the same bot code with different
+dials so a win rate difference is a statement about the game rather than about
+who got the better implementation. Median gap at four minutes rises to 1.14x and
+the leader converts at 71-77%.
+
+Two warnings about it. It is slow, a few minutes for a full matrix. And the
+rankings move a lot when endgame parameters move, so treat any single run as
+indicative: the sample is 20 seeds per ordered pairing by default.
+
+---
+
+## 13. "Several strategies are viable" currently fails
+
+The first thing the new instrument says is not comfortable. On the shipped
+config, over 600 matches:
+
+| archetype | win rate |
+|---|---:|
+| balanced | 72.0% |
+| extractor | 60.5% |
+| expander | 58.0% |
+| processor | 44.0% |
+| raider | 34.0% |
+| trader | 31.5% |
+
+A 40.5 point spread, with four of six outside a healthy 40-60 band. The tuning
+in finding 3 narrowed it from 57.5 points but did not fix it.
+
+Two caveats worth holding. The `trader` archetype is not really a trading
+strategy: it holds more stock and builds less, but it has no rule for buying low
+and selling high, because the bot has no speculative behaviour to weight. Its
+31.5% may be an indictment of my archetype definition rather than of the game.
+The same doubt applies to `raider`, which mostly just under-builds.
+
+What is not in doubt is that `balanced` tops the table. No exotic line beats
+playing the economy straight, which is reassuring for the design and unhelpful
+for the Milestone I criterion, which wants several lines to be live.
+
+This is the open item I would take next, and it needs the recipe and price
+changes in `docs/BALANCE.md` more than it needs more endgame tuning.

@@ -33,13 +33,10 @@ export function createGame(seed: string, tunables: Partial<Tunables> = {}): Game
     createCompany(BOT_ID, 'Rival', true),
   ];
 
-  // Stagger decision cadences so simultaneous bots do not act as one mind on an
-  // identical view of the market. Deterministic, and it also matters for the
-  // headless bot-vs-bot batches.
-  const bots = companies.filter((c) => c.isBot);
-  bots.forEach((c, i) => {
-    c.nextDecisionAt = (i / Math.max(1, bots.length)) * merged.botDecisionInterval;
-  });
+  // Note: bots deliberately share one decision cadence. They are kept from
+  // acting as a single mind by the per-tick order shuffle in simulation.ts,
+  // which is fair in expectation, rather than by a fixed phase offset, which
+  // permanently hands one of them the later and better-informed slot.
 
   return {
     seed,
@@ -83,6 +80,10 @@ export function fingerprint(state: GameState): string {
     parts.push(
       `${company.id}:slots=${company.slots.map((s) => (s ? s.type : '-')).join(',')}`,
     );
+    for (const c of [...COMMODITIES].sort()) {
+      const order = company.standingOrders[c];
+      parts.push(`${company.id}:order:${c}=${order.enabled ? order.keep.toFixed(2) : 'off'}`);
+    }
   }
 
   for (const [target, book] of Object.entries(state.shares).sort()) {

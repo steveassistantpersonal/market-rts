@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "verify": "tsx scripts/verify.ts",
-    "lab": "tsx scripts/lab.ts"
+    "lab": "tsx scripts/lab.ts",
+    "balance": "tsx scripts/balance.ts",
+    "archetypes": "tsx scripts/archetypes.ts"
   },
   "devDependencies": {
     "@types/node": "^26.2.0",

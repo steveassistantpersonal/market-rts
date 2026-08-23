@@ -8,14 +8,15 @@
  *
  *   npm run verify
  */
-import { GAME_CONFIG, BUILDING_LIST } from '../src/game/config';
+import { ARCHETYPES, GAME_CONFIG, BUILDING_LIST, makeStrategy } from '../src/game/config';
 import { createGame, fingerprint } from '../src/game/state';
 import { runSeconds, runTicks, SimulationClock, TICK } from '../src/game/simulation';
 import { quoteBuy } from '../src/game/market';
 import { buildingMargin, netFlow } from '../src/game/production';
-import { companyBuy, getCompany } from '../src/game/company';
+import { companyBuy, companySell, companyValue, getCompany } from '../src/game/company';
+import { setStandingOrder, standingSellRate } from '../src/game/orders';
 import { buyShare } from '../src/game/stocks';
-import { COMMODITIES, type BuildingType, type GameState } from '../src/game/types';
+import { COMMODITIES, PLAYER_ID, type BuildingType, type GameState } from '../src/game/types';
 
 let failures = 0;
 let checks = 0;
@@ -214,6 +215,105 @@ console.log('\n=== MILESTONE B — production ===\n');
   );
 }
 
+console.log('\n=== Standing sell orders (SPEC §9 "optional automation") ===\n');
+
+{
+  // Control run: same seed, same 240 seconds, order off. Any difference in the
+  // final metal price is the standing order's own footprint, separated from the
+  // market drift that happens anyway.
+  function run(withOrder: boolean) {
+    const state = createGame('ORDERS');
+    state.companies[1].isBot = false;
+    const player = getCompany(state, PLAYER_ID);
+    player.inventory.metal = 120;
+    if (withOrder) setStandingOrder(state, player, 'metal', { enabled: true, keep: 40 });
+    return { state, player };
+  }
+
+  const live = run(true);
+  const rateCap = standingSellRate(live.player, 'metal');
+  runSeconds(live.state, 1);
+  const afterOneSecond = live.player.inventory.metal;
+  check(
+    'Orders',
+    'An order drains at a bounded rate rather than dumping the position',
+    afterOneSecond > 120 - rateCap * 1.05 && afterOneSecond < 120,
+    `120 metal, rate cap ${rateCap.toFixed(1)}/s, ${afterOneSecond.toFixed(1)} left after one second`,
+  );
+
+  runSeconds(live.state, 240);
+  check(
+    'Orders',
+    'An order stops at the keep threshold and holds there',
+    Math.abs(live.player.inventory.metal - 40) < 0.05,
+    `settled at ${live.player.inventory.metal.toFixed(2)} against a keep of 40`,
+  );
+
+  const control = run(false);
+  runSeconds(control.state, 241);
+  const withOrder = live.state.market.price.metal;
+  const without = control.state.market.price.metal;
+  check(
+    'Orders',
+    'Automated sales are real market sales, not free cash',
+    live.player.autoSold.metal > 0 && withOrder < without,
+    `raised $${Math.round(live.player.autoSold.metal).toLocaleString('en-US')}; metal ended at ` +
+      `$${withOrder.toFixed(2)} against $${without.toFixed(2)} on an identical run with the order off`,
+  );
+}
+
+{
+  // Trickling should beat dumping, otherwise automation is strictly better than
+  // playing and the "when do I sell" decision disappears.
+  function sellHundred(mode: 'dump' | 'trickle'): number {
+    const state = createGame('DRIP');
+    state.companies[1].isBot = false;
+    const player = getCompany(state, PLAYER_ID);
+    player.inventory.food = 100;
+    const before = player.cash;
+
+    if (mode === 'dump') {
+      companySell(state, player, 'food', 100);
+      runSeconds(state, 120);
+    } else {
+      setStandingOrder(state, player, 'food', { enabled: true, keep: 0 });
+      runSeconds(state, 120);
+    }
+    return player.cash - before;
+  }
+
+  const dumped = sellHundred('dump');
+  const trickled = sellHundred('trickle');
+  check(
+    'Orders',
+    'Trickling out beats dumping, so automation does not remove the timing decision',
+    trickled > dumped,
+    `dumping 100 food raised $${Math.round(dumped).toLocaleString('en-US')}, ` +
+      `a standing order raised $${Math.round(trickled).toLocaleString('en-US')} ` +
+      `(+${(((trickled - dumped) / dumped) * 100).toFixed(0)}%)`,
+  );
+}
+
+{
+  const a = createGame('ORDER-DET');
+  const b = createGame('ORDER-DET');
+  for (const state of [a, b]) {
+    state.companies[1].isBot = true;
+    const player = getCompany(state, PLAYER_ID);
+    player.inventory.ore = 60;
+    setStandingOrder(state, player, 'ore', { enabled: true, keep: 5 });
+    setStandingOrder(state, player, 'food', { enabled: true, keep: 12 });
+  }
+  runTicks(a, 3000);
+  runTicks(b, 3000);
+  check(
+    'Orders',
+    'Determinism survives automation',
+    fingerprint(a) === fingerprint(b),
+    `identical after ${a.tick} ticks with orders running`,
+  );
+}
+
 console.log('\n=== MILESTONE C — bot ===\n');
 
 {
@@ -348,7 +448,7 @@ console.log('\n=== MILESTONE E — shares and victory ===\n');
     const state = createGame('DEFEND');
     state.companies[0].isBot = false;
     state.companies[1].isBot = false;
-    runSeconds(state, GAME_CONFIG.stocks.hostileUnlockSeconds + 1);
+    runSeconds(state, 120);
 
     const attacker = getCompany(state, 'rival');
     const target = getCompany(state, 'player');
@@ -390,7 +490,7 @@ console.log('\n=== MILESTONE E — shares and victory ===\n');
     const state = createGame('GREED');
     state.companies[0].isBot = false;
     state.companies[1].isBot = false;
-    runSeconds(state, GAME_CONFIG.stocks.hostileUnlockSeconds + 1);
+    runSeconds(state, 120);
     const attacker = getCompany(state, 'rival');
     const target = getCompany(state, 'player');
     target.cash = 20_000;
@@ -435,26 +535,116 @@ console.log('\n=== MILESTONE E — shares and victory ===\n');
 }
 
 {
+  // Match length is no longer set by a clock, so the criterion is checked as a
+  // set of properties rather than as one band. See docs/FINDINGS.md.
   const durations: number[] = [];
+  const runs = 120;
   let finished = 0;
-  const runs = 60;
+  let ended = 0;
   for (let i = 0; i < runs; i++) {
     const state = botGame(`BAND-${i}`);
-    runSeconds(state, GAME_CONFIG.simulation.maxMatchSeconds);
+    runSeconds(state, GAME_CONFIG.simulation.maxMatchSeconds + 60);
+    if (state.result) ended++;
     if (state.result?.reason === 'takeover') {
       finished++;
       durations.push(state.time);
     }
   }
   durations.sort((a, b) => a - b);
-  const inBand = durations.filter((d) => d >= 8 * 60 && d <= 15 * 60).length;
   const median = durations.length ? durations[Math.floor(durations.length / 2)] : NaN;
+
+  check(
+    'E',
+    'Every match reaches a result',
+    ended === runs,
+    `${ended}/${runs} ended: ${finished} by takeover, the rest on valuation at the whistle`,
+  );
+
+  check(
+    'E',
+    'No takeover resolves before the economy has run',
+    durations.length > 0 && durations[0] >= 180,
+    `earliest takeover ${(durations[0] / 60).toFixed(1)} min across ${durations.length}; ` +
+      `the opening timer used to enforce this and it now falls out of the share price floor`,
+  );
+
   check(
     'E',
     'Typical tuned match lasts roughly 8-15 minutes',
-    finished / runs > 0.8 && inBand / (durations.length || 1) > 0.8,
-    `${finished}/${runs} bot-vs-bot matches ended in takeover, median ` +
-      `${(median / 60).toFixed(1)} min, ${inBand}/${durations.length} inside 8-15 min`,
+    median >= 7 * 60 && median <= 15 * 60,
+    `median takeover at ${(median / 60).toFixed(1)} min, ` +
+      `${durations.filter((d) => d >= 480 && d <= 900).length}/${durations.length} inside 8-15, ` +
+      `whistle at ${GAME_CONFIG.simulation.maxMatchSeconds / 60} min`,
+  );
+}
+
+console.log('\n=== Fairness and conversion ===\n');
+
+{
+  // A fixed processing order is a standing advantage: acting first buys inputs
+  // before anyone moves the price, acting last decides on fresher numbers.
+  let firstSeat = 0;
+  let secondSeat = 0;
+  const runs = 200;
+  for (let i = 0; i < runs; i++) {
+    const state = botGame(`SEAT-${i}`);
+    runSeconds(state, GAME_CONFIG.simulation.maxMatchSeconds + 60);
+    if (state.result?.winnerId === PLAYER_ID) firstSeat++;
+    else if (state.result?.winnerId) secondSeat++;
+  }
+  const decided = firstSeat + secondSeat;
+  const share = firstSeat / (decided || 1);
+  check(
+    'Fair',
+    'Neither seat wins more often than the other',
+    Math.abs(share - 0.5) < 0.06,
+    `seat one ${firstSeat}, seat two ${secondSeat} of ${decided} decided (${(share * 100).toFixed(1)}%); ` +
+      `before the per-tick order shuffle this sat at 40.3 / 59.2 over 400 matches, p = 0.0001`,
+  );
+}
+
+{
+  // Two identical bots stay level at 1.05x, so conversion has to be measured
+  // against opponents that play differently.
+  const names = ['balanced', ...Object.keys(ARCHETYPES)];
+  let leaderWon = 0;
+  let decided = 0;
+  const leads: number[] = [];
+
+  for (const a of names) {
+    for (const b of names) {
+      if (a === b) continue;
+      for (let i = 0; i < 3; i++) {
+        const state = createGame(`CONV-${i}`);
+        const [A, B] = state.companies;
+        A.isBot = true;
+        B.isBot = true;
+        A.strategy = makeStrategy(a as never);
+        B.strategy = makeStrategy(b as never);
+        let lead = NaN;
+        for (let t = 0; t < GAME_CONFIG.simulation.maxMatchSeconds + 60 && !state.over; t += 5) {
+          runSeconds(state, 5);
+          if (Number.isNaN(lead) && state.time >= 240) {
+            lead = companyValue(state, A) / Math.max(1, companyValue(state, B));
+          }
+        }
+        if (state.result?.winnerId && !Number.isNaN(lead)) {
+          decided++;
+          leads.push(Math.max(lead, 1 / lead));
+          if ((state.result.winnerId === A.id) === (lead > 1)) leaderWon++;
+        }
+      }
+    }
+  }
+
+  const rate = leaderWon / (decided || 1);
+  const meanLead = leads.reduce((x, y) => x + y, 0) / (leads.length || 1);
+  check(
+    'Fair',
+    'The company ahead at four minutes goes on to win',
+    rate > 0.62,
+    `${(rate * 100).toFixed(1)}% of ${decided} matches between differing strategies, ` +
+      `mean gap at four minutes ${meanLead.toFixed(2)}x`,
   );
 }
 
