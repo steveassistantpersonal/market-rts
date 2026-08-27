@@ -585,7 +585,10 @@ console.log('\n=== Fairness and conversion ===\n');
   // before anyone moves the price, acting last decides on fresher numbers.
   let firstSeat = 0;
   let secondSeat = 0;
-  const runs = 200;
+  // 400 rather than 200: at 200 the standard error is 3.5 points, so a plus or
+  // minus 6 point band is under two standard errors and fails by chance about
+  // one run in eleven. At 400 the same band is nearly three.
+  const runs = 400;
   for (let i = 0; i < runs; i++) {
     const state = botGame(`SEAT-${i}`);
     runSeconds(state, GAME_CONFIG.simulation.maxMatchSeconds + 60);
@@ -645,6 +648,55 @@ console.log('\n=== Fairness and conversion ===\n');
     rate > 0.62,
     `${(rate * 100).toFixed(1)}% of ${decided} matches between differing strategies, ` +
       `mean gap at four minutes ${meanLead.toFixed(2)}x`,
+  );
+}
+
+console.log('\n=== MILESTONE I — go / no-go ===\n');
+
+{
+  // "Several strategies are viable". Kept small so verify stays runnable: 8
+  // seeds per ordered pairing is 80 matches per archetype, where the standard
+  // error is 5.6 points, so the bar is deliberately loose. Use
+  // `npm run archetypes` for a real reading. It would still have caught both
+  // states this has been in: 40.5 points before the extraction field, and 57.5
+  // with the field but no escalation on claims.
+  const names = ['balanced', ...Object.keys(ARCHETYPES)];
+  const wins: Record<string, number> = {};
+  const played: Record<string, number> = {};
+
+  for (const a of names) {
+    for (const b of names) {
+      if (a === b) continue;
+      for (let i = 0; i < 8; i++) {
+        const state = createGame(`VIABLE-${i}`);
+        const [A, B] = state.companies;
+        A.isBot = true;
+        B.isBot = true;
+        A.strategy = makeStrategy(a as never);
+        B.strategy = makeStrategy(b as never);
+        runSeconds(state, GAME_CONFIG.simulation.maxMatchSeconds + 60);
+        const w = state.result?.winnerId;
+        if (!w) continue;
+        played[a] = (played[a] ?? 0) + 1;
+        played[b] = (played[b] ?? 0) + 1;
+        const name = w === A.id ? a : b;
+        wins[name] = (wins[name] ?? 0) + 1;
+      }
+    }
+  }
+
+  const rates = names
+    .map((n) => ({ n, r: played[n] ? (wins[n] ?? 0) / played[n] : 0 }))
+    .sort((x, y) => y.r - x.r);
+  const spread = rates[0].r - rates[rates.length - 1].r;
+
+  check(
+    'I',
+    'Several strategies are viable',
+    spread < 0.3,
+    `${(spread * 100).toFixed(1)} point spread: ` +
+      rates.map((x) => `${x.n.slice(0, 4)} ${(x.r * 100).toFixed(0)}%`).join(', '),
+    true,
   );
 }
 

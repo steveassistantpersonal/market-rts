@@ -1,6 +1,7 @@
 import { GAME_CONFIG, baselineStrategy } from './config';
 import { emptyLedger, marketBuy, marketSell, quoteBuy } from './market';
 import { emptyStandingOrders } from './orders';
+import { claimCost, claimCostFor, extractedBy, getSite, needsSite, openSites, releaseSite } from './field';
 import type { BuildingType, Commodity, Company, GameState } from './types';
 import { COMMODITIES } from './types';
 
@@ -120,6 +121,25 @@ export function buildingBookValue(company: Company): number {
   return total;
 }
 
+/**
+ * What this company's deposits are still worth.
+ *
+ * A claim is bought outright, so leaving it out of valuation would repeat the
+ * bookValueFraction mistake: the company that secures good ground would become
+ * cheaper to buy than the company that sat on its cash. It is written down as
+ * the deposit drains, because a half-worked site genuinely is worth less than a
+ * full one.
+ */
+export function siteBookValue(state: GameState, company: Company): number {
+  let total = 0;
+  for (const site of state.sites) {
+    if (site.claimedBy !== company.id) continue;
+    const left = site.initialReserve > 0 ? site.reserve / site.initialReserve : 0;
+    total += claimCost(site) * Math.pow(left, GAME_CONFIG.field.claimBookDepreciation);
+  }
+  return total;
+}
+
 /** SPEC §14: value = cash + inventory + book value - 1.5 * debt. Debt lands in Milestone F. */
 export function companyValue(state: GameState, company: Company): number {
   const debt = 0;
@@ -127,6 +147,7 @@ export function companyValue(state: GameState, company: Company): number {
     company.cash +
     inventoryValue(state, company) +
     buildingBookValue(company) +
+    siteBookValue(state, company) +
     company.hqBookValue +
     company.treasury -
     GAME_CONFIG.stocks.debtValuationMultiplier * debt
@@ -143,8 +164,38 @@ export function freeSlotIndex(company: Company): number {
   return company.slots.findIndex((s) => s === null);
 }
 
-export function canBuild(company: Company, type: BuildingType): boolean {
-  return freeSlotIndex(company) >= 0 && company.cash >= GAME_CONFIG.buildings[type].buildCost;
+/**
+ * Total cost of putting a building down: its own cost, plus the claim on a site
+ * when it is an extractor. `siteId` picks a specific site; otherwise the
+ * cheapest open one of the right kind is assumed.
+ */
+export function placementCost(
+  state: GameState,
+  type: BuildingType,
+  siteId?: number | null,
+  companyId?: string,
+): number | null {
+  const base = GAME_CONFIG.buildings[type].buildCost;
+  if (!needsSite(type)) return base;
+
+  const site = siteId != null ? getSite(state, siteId) : bestOpenSite(state, type);
+  if (!site || site.claimedBy !== null) return null;
+  return base + (companyId ? claimCostFor(state, site, companyId) : claimCost(site));
+}
+
+/** Open site of the right kind with the most output left in it. */
+export function bestOpenSite(state: GameState, type: BuildingType) {
+  const commodity = extractedBy(type);
+  if (!commodity) return null;
+  const open = openSites(state, commodity);
+  if (open.length === 0) return null;
+  return open.reduce((a, b) => (b.reserve * b.yield > a.reserve * a.yield ? b : a));
+}
+
+export function canBuild(state: GameState, company: Company, type: BuildingType): boolean {
+  if (freeSlotIndex(company) < 0) return false;
+  const cost = placementCost(state, type);
+  return cost !== null && company.cash >= cost;
 }
 
 export function build(
@@ -152,16 +203,47 @@ export function build(
   company: Company,
   type: BuildingType,
   slotIndex?: number,
+  siteId?: number | null,
 ): boolean {
   const index = slotIndex ?? freeSlotIndex(company);
   if (index < 0 || index >= company.slots.length || company.slots[index] !== null) return false;
-  const def = GAME_CONFIG.buildings[type];
-  if (company.cash < def.buildCost) return false;
 
-  company.cash -= def.buildCost;
-  company.slots[index] = { id: buildingIdCounter++, type, builtAt: state.time, starved: false };
-  logAction(state, company, `Built ${def.label}`);
+  const def = GAME_CONFIG.buildings[type];
+  let claimedSiteId: number | null = null;
+
+  if (needsSite(type)) {
+    const site = siteId != null ? getSite(state, siteId) : bestOpenSite(state, type);
+    if (!site || site.claimedBy !== null) return false;
+    const claim = claimCostFor(state, site, company.id);
+    const total = def.buildCost + claim;
+    if (company.cash < total) return false;
+    company.cash -= total;
+    site.claimedBy = company.id;
+    claimedSiteId = site.id;
+    logAction(
+      state,
+      company,
+      `Built ${def.label} on a ${site.yield.toFixed(2)}x ${site.commodity} site ` +
+        `(${Math.round(site.reserve)} left, claim ${money(claim)})`,
+    );
+  } else {
+    if (company.cash < def.buildCost) return false;
+    company.cash -= def.buildCost;
+    logAction(state, company, `Built ${def.label}`);
+  }
+
+  company.slots[index] = {
+    id: buildingIdCounter++,
+    type,
+    builtAt: state.time,
+    starved: false,
+    siteId: claimedSiteId,
+  };
   return true;
+}
+
+function money(n: number): string {
+  return `$${Math.round(n).toLocaleString('en-US')}`;
 }
 
 export function demolish(state: GameState, company: Company, slotIndex: number): boolean {
@@ -169,6 +251,9 @@ export function demolish(state: GameState, company: Company, slotIndex: number):
   if (!building) return false;
   const def = GAME_CONFIG.buildings[building.type];
   company.cash += def.buildCost * GAME_CONFIG.company.demolishRefund;
+  // Whatever is left in the deposit stays in it and returns to the field, so a
+  // partly drained site is something the rival can pick up.
+  releaseSite(state, building.siteId);
   company.slots[slotIndex] = null;
   company.pivots += 1;
   logAction(state, company, `Demolished ${def.label}`);
@@ -180,20 +265,44 @@ export function replace(
   company: Company,
   slotIndex: number,
   type: BuildingType,
+  siteId?: number | null,
 ): boolean {
   const existing = company.slots[slotIndex];
-  if (!existing) return build(state, company, type, slotIndex);
+  if (!existing) return build(state, company, type, slotIndex, siteId);
 
   const refund = GAME_CONFIG.buildings[existing.type].buildCost * GAME_CONFIG.company.demolishRefund;
-  const cost = GAME_CONFIG.buildings[type].buildCost;
-  if (company.cash + refund < cost) return false;
-
   const fromLabel = GAME_CONFIG.buildings[existing.type].label;
-  company.cash += refund - cost;
-  company.slots[slotIndex] = { id: buildingIdCounter++, type, builtAt: state.time, starved: false };
+
+  // The old site is handed back before the new one is costed, so a company can
+  // move an extractor onto a better deposit and put its own back on the market.
+  const previousSite = existing.siteId;
+  releaseSite(state, previousSite);
+
+  const cost = placementCost(state, type, siteId, company.id);
+  if (cost === null || company.cash + refund < cost) {
+    // Nothing available or nothing affordable: put the old claim back.
+    if (previousSite !== null) claimSiteFor(state, previousSite, company.id);
+    return false;
+  }
+
+  company.cash += refund;
+  company.slots[slotIndex] = null;
+  const ok = build(state, company, type, slotIndex, siteId);
+  if (!ok) {
+    company.cash -= refund;
+    company.slots[slotIndex] = existing;
+    if (previousSite !== null) claimSiteFor(state, previousSite, company.id);
+    return false;
+  }
+
   company.pivots += 1;
   logAction(state, company, `Replaced ${fromLabel} with ${GAME_CONFIG.buildings[type].label}`);
   return true;
+}
+
+function claimSiteFor(state: GameState, siteId: number, companyId: string): void {
+  const site = getSite(state, siteId);
+  if (site && site.claimedBy === null) site.claimedBy = companyId;
 }
 
 /* -------------------------------------------------------------- HQ upgrades */

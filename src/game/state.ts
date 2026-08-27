@@ -1,5 +1,6 @@
 import { GAME_CONFIG } from './config';
 import { createMarket } from './market';
+import { generateField } from './field';
 import { createCompany, resetBuildingIds } from './company';
 import { createShareLedger } from './stocks';
 import { hashSeed } from './rng';
@@ -27,6 +28,7 @@ export function createGame(seed: string, tunables: Partial<Tunables> = {}): Game
   const merged: Tunables = { ...defaultTunables(), ...tunables };
   const rngHolder = { rngState: hashSeed(seed) };
   const market = createMarket(rngHolder, merged.startingPriceSigma);
+  const sites = generateField(rngHolder);
 
   const companies = [
     createCompany(PLAYER_ID, 'Your company', false),
@@ -44,6 +46,7 @@ export function createGame(seed: string, tunables: Partial<Tunables> = {}): Game
     time: 0,
     tick: 0,
     market,
+    sites,
     companies,
     shares: createShareLedger(companies),
     tunables: merged,
@@ -78,7 +81,9 @@ export function fingerprint(state: GameState): string {
       parts.push(`${company.id}:${c}=${company.inventory[c].toFixed(6)}`);
     }
     parts.push(
-      `${company.id}:slots=${company.slots.map((s) => (s ? s.type : '-')).join(',')}`,
+      `${company.id}:slots=${company.slots
+        .map((s) => (s ? `${s.type}@${s.siteId ?? '-'}` : '-'))
+        .join(',')}`,
     );
     for (const c of [...COMMODITIES].sort()) {
       const order = company.standingOrders[c];
@@ -90,6 +95,10 @@ export function fingerprint(state: GameState): string {
     for (const [holder, count] of Object.entries(book).sort()) {
       parts.push(`s:${target}/${holder}=${count}`);
     }
+  }
+
+  for (const site of state.sites) {
+    parts.push(`f:${site.id}=${site.reserve.toFixed(4)}/${site.claimedBy ?? '-'}`);
   }
 
   parts.push(`over=${state.over}`, `winner=${state.result?.winnerId ?? '-'}`);

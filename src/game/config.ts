@@ -136,6 +136,70 @@ export const GAME_CONFIG = {
     standingOrderKeepSeconds: 15,
   },
 
+  /**
+   * The extraction field.
+   *
+   * Not in SPEC, which defers spatial rules entirely (§4, "do not implement
+   * spatial adjacency initially"). This is not adjacency: sites have no
+   * position and nothing is adjacent to anything. A site is a claim on a
+   * finite deposit, and the only spatial fact is scarcity — there are only so
+   * many ore deposits, some are better than others, and they run out.
+   *
+   * It replaces the slot cap as the thing that forces non-autarky. The cap did
+   * that weakly: six of 125 three-slot combinations cover a company's own
+   * consumption, and only profit discouraged them. A seed that deals you no
+   * water sites makes food impossible rather than merely unwise.
+   */
+  field: {
+    /** Sites generated per raw commodity. Processors need no site. */
+    sitesPerCommodity: { ore: 4, water: 4, power: 4 } as Record<string, number>,
+    /** Output multiplier, drawn lognormally per site and clamped. */
+    yieldMean: 1.0,
+    yieldSigma: 0.26,
+    yieldMin: 0.55,
+    yieldMax: 1.7,
+    /**
+     * Reserve, expressed as seconds of output at yield 1.0 and drawn
+     * independently of yield. A rich site is not automatically a deep one.
+     */
+    reserveSecondsMean: 300,
+    reserveSigma: 0.34,
+    reserveSecondsMin: 120,
+    reserveSecondsMax: 900,
+    /**
+     * Claim cost = base * yield^yieldExponent * (reserve/mean)^reserveExponent.
+     * The yield exponent above 1 makes the best sites cost disproportionately
+     * more, so taking the prize is a real commitment rather than a formality.
+     */
+    baseClaimCost: 700,
+    claimYieldExponent: 1.5,
+    claimReserveExponent: 0.5,
+    /**
+     * How much of a claim's cost stays on the balance sheet as the deposit
+     * drains, as an exponent on the fraction of reserve remaining.
+     *
+     * 0 books the claim at full cost forever: spending on a deposit is
+     * valuation-neutral, exactly as building is. 1 writes it down in step with
+     * what is left, so a company running on worked-out ground is visibly worth
+     * less and becomes easier to take over. That is the only mechanism in the
+     * game that makes a company progressively MORE vulnerable, which is the
+     * shape docs/FINDINGS.md finding 3 says the endgame has always lacked.
+     */
+    claimBookDepreciation: 1,
+    /**
+     * Each further deposit a company holds costs this multiple more than the
+     * last, exactly as a further share in a rival does.
+     *
+     * Without it a finite field rewards grabbing capacity early and never
+     * letting go: in batch runs the expansion-first archetype went to 75% and
+     * the low-build archetype to 17.5%, widening the strategy spread the field
+     * was meant to narrow. Escalation means the fourth deposit has to be worth
+     * four deposits' worth of commitment, and it leaves the thin end of the
+     * field affordable to a company that arrives late.
+     */
+    claimEscalation: 1.7,
+  },
+
   /** SPEC §3. Rates are per simulated second. */
   buildings: {
     oreMine: {
@@ -203,7 +267,7 @@ export const GAME_CONFIG = {
      * It also still does its original job of stopping a bankrupt company from
      * being bought for nothing.
      */
-    minSharePrice: 3_000,
+    minSharePrice: 4_500,
     /**
      * TUNED, not in SPEC. Each further share in the same target costs
      * premium^(shares already held).

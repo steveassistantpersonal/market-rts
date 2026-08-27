@@ -2,6 +2,7 @@ import { BUILDING_LIST, GAME_CONFIG, commodityLabel } from '../game/config';
 import { buildingMargin, netFlow } from '../game/production';
 import {
   build,
+  canBuild,
   canUpgradeHq,
   companyValue,
   demolish,
@@ -174,8 +175,7 @@ export class CompanyPanel {
         view.detail.textContent = '';
         view.margin.textContent = '';
         view.action.textContent = 'Build';
-        view.action.disabled =
-          GAME_CONFIG.buildings[view.select.value as BuildingType].buildCost > player.cash;
+        view.action.disabled = !canBuild(this.state, player, view.select.value as BuildingType);
         view.demolishBtn.style.display = 'none';
         return;
       }

@@ -12,6 +12,7 @@ import { runSeconds, TICK } from '../src/game/simulation';
 import { companyValue } from '../src/game/company';
 import { COMMODITIES, type Commodity, type GameState } from '../src/game/types';
 import { GAME_CONFIG } from '../src/game/config';
+import { fieldSummary } from '../src/game/field';
 import type { BuildingType } from '../src/game/types';
 
 const seedCount = Number(process.argv[2] ?? 60);
@@ -29,6 +30,7 @@ interface Sample {
   openings: string[];
   buildingMix: Record<string, number>;
   value: number[];
+  field: ReturnType<typeof fieldSummary>;
   cash: number[];
   hq: number[];
   hostileShares: number[];
@@ -97,6 +99,7 @@ for (let i = 0; i < seedCount; i++) {
     openings,
     buildingMix: mix,
     value: state.companies.map((c) => companyValue(state, c)),
+    field: fieldSummary(state),
     cash: state.companies.map((c) => c.cash),
     hq: state.companies.map((c) => c.hqLevel),
     hostileShares: state.companies.map((c) =>
@@ -176,6 +179,11 @@ for (const [k, v] of openingEntries.slice(0, 8)) {
 console.log(`  distinct openings: ${openingEntries.length}`);
 const topShare = ((openingEntries[0]?.[1] ?? 0) / (samples.length * 2)) * 100;
 console.log(`  most common opening covers ${topShare.toFixed(1)}% of companies`);
+
+console.log('\nExtraction field at end of match:');
+console.log(`  deposits worked out   : ${mean(samples.map((s) => s.field.exhausted)).toFixed(1)} of ${samples[0].field.total}`);
+console.log(`  still open to claim   : ${mean(samples.map((s) => s.field.open)).toFixed(1)}`);
+console.log(`  reserves remaining    : ${(mean(samples.map((s) => s.field.remainingFraction)) * 100).toFixed(0)}%`);
 
 console.log(`\nMean pivots per company : ${mean(samples.flatMap((s) => s.pivots)).toFixed(2)}`);
 console.log(`Mean end cash           : $${Math.round(mean(samples.flatMap((s) => s.cash))).toLocaleString('en-US')}`);

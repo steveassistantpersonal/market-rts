@@ -1,6 +1,7 @@
 import { GAME_CONFIG } from './config';
 import { quoteBuy } from './market';
 import { companyBuy } from './company';
+import { getSite, isExhausted } from './field';
 import type { BuildingType, Commodity, Company, GameState } from './types';
 
 /**
@@ -13,12 +14,16 @@ import type { BuildingType, Commodity, Company, GameState } from './types';
 /**
  * SPEC §10: profit/s = output_rate * output_price - Σ(input_rate * input_price).
  * Informational only; realised profit still depends on actually selling.
+ *
+ * `yieldRate` scales the output for an extractor working a site; 1.0 is a site
+ * of average richness, and the default keeps the placeless reading of the figure
+ * for panels that compare recipes rather than buildings.
  */
-export function buildingMargin(state: GameState, type: BuildingType): number {
+export function buildingMargin(state: GameState, type: BuildingType, yieldRate = 1): number {
   const def = GAME_CONFIG.buildings[type];
   let margin = 0;
   for (const [c, rate] of Object.entries(def.outputs) as [Commodity, number][]) {
-    margin += rate * state.market.price[c];
+    margin += rate * yieldRate * state.market.price[c];
   }
   for (const [c, rate] of Object.entries(def.inputs) as [Commodity, number][]) {
     margin -= rate * state.market.price[c];
@@ -41,6 +46,15 @@ function runBuilding(
   if (!building) return;
   const def = GAME_CONFIG.buildings[building.type];
   const inputs = Object.entries(def.inputs) as [Commodity, number][];
+
+  // An extractor is only as good as the deposit under it, and stops dead when
+  // that deposit runs out.
+  const site = getSite(state, building.siteId);
+  if (building.siteId !== null && (!site || isExhausted(site))) {
+    building.starved = true;
+    return;
+  }
+  const yieldRate = site ? site.yield : 1;
 
   // Work out what the recipe is short of this tick, and whether the shortfall
   // can be bought outright. All-or-nothing, so a stalled building does not
@@ -79,7 +93,12 @@ function runBuilding(
   }
 
   for (const [c, rate] of Object.entries(def.outputs) as [Commodity, number][]) {
-    const made = rate * dt;
+    let made = rate * yieldRate * dt;
+    if (site) {
+      // Never take more than the deposit still holds.
+      made = Math.min(made, site.reserve);
+      site.reserve -= made;
+    }
     company.inventory[c] += made;
     state.market.telemetry[c].production += made;
   }
@@ -114,15 +133,21 @@ export function runProduction(state: GameState, company: Company, dt: number): v
 }
 
 /** Sum of per-second output across a company's slots, by commodity. */
-export function productionRates(company: Company): Partial<Record<Commodity, number>> {
+export function productionRates(
+  company: Company,
+  state?: GameState,
+): Partial<Record<Commodity, number>> {
   const out: Partial<Record<Commodity, number>> = {};
   for (const slot of company.slots) {
     if (!slot) continue;
+    const site = state ? getSite(state, slot.siteId) : null;
+    if (site && isExhausted(site)) continue;
+    const yieldRate = site ? site.yield : 1;
     for (const [c, rate] of Object.entries(GAME_CONFIG.buildings[slot.type].outputs) as [
       Commodity,
       number,
     ][]) {
-      out[c] = (out[c] ?? 0) + rate;
+      out[c] = (out[c] ?? 0) + rate * yieldRate;
     }
   }
   return out;
@@ -150,8 +175,8 @@ export function consumptionRates(company: Company): Partial<Record<Commodity, nu
 }
 
 /** Net per-second surplus (positive) or deficit (negative) by commodity. */
-export function netFlow(company: Company): Partial<Record<Commodity, number>> {
-  const prod = productionRates(company);
+export function netFlow(company: Company, state?: GameState): Partial<Record<Commodity, number>> {
+  const prod = productionRates(company, state);
   const cons = consumptionRates(company);
   const keys = new Set([...Object.keys(prod), ...Object.keys(cons)]) as Set<Commodity>;
   const out: Partial<Record<Commodity, number>> = {};

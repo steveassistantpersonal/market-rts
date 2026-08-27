@@ -340,3 +340,68 @@ for the Milestone I criterion, which wants several lines to be live.
 
 This is the open item I would take next, and it needs the recipe and price
 changes in `docs/BALANCE.md` more than it needs more endgame tuning.
+
+---
+
+## 14. The extraction field, and what it cost to make it work
+
+Sites are claims on finite deposits: a commodity, a yield multiplier, a reserve,
+and a price. Extractors need one; processors do not. There is no position and
+nothing is adjacent to anything, so this is not the spatial system SPEC §4
+defers — the only spatial fact modelled is scarcity.
+
+It went in because strategic viability was the one criterion failing outright
+(finding 13) and the slot cap was doing that job badly. It did not work first
+time, and the intermediate states are the useful part.
+
+**First pass: the spread got worse, not better.** 40.5 points to 57.5. A finite
+field rewards grabbing capacity early and never letting go, so the
+expansion-first archetype went to 75% and the low-build one to 17.5%. The field
+had introduced exactly the snowball SPEC §24 warns about.
+
+**Match length collapsed too**, to a 6.8 minute median with takeovers as early
+as 2.8 minutes. My first guess was that claim spend was vanishing from valuation,
+repeating the `bookValueFraction` mistake in finding 4. Booking claims as an
+asset barely moved it. The actual cause was that claims and depletion together
+roughly halve a company's valuation, so the flat $3,000 share price floor — which
+had been calibrated against the old, richer economy — now bound for most of the
+match and fixed a takeover at about $16,100 regardless of how anyone played.
+Raising it to $4,500 restored the distribution.
+
+**The fix for the spread was one rule**, and it was one the game already used:
+each further deposit a company holds costs `claimEscalation` times more than the
+last, exactly as a further share in a rival does. At 1.7:
+
+| | before the field | field, no escalation | field, escalation 1.7 |
+|---|---|---|---|
+| strategy spread | 40.5 pts | 57.5 pts | **12.1 pts** |
+| archetypes inside 40-60% | 2 of 6 | 2 of 6 | **6 of 6** |
+| median match | 6.0 min | 9.1 min | **10.3 min** |
+| inside the 8-15 band | 18% | 82% | **84%** |
+| resolved under 3 min | 9 | 0 | **0** |
+| valuation gap at 4 min | 1.14x | 1.28x | **1.40x** |
+
+Measured over 720 matches, 240 per archetype. At that sample the standard error
+is 3.2 points, so a 12.1 point range across six strategies is about what six
+genuinely equal strategies would produce by chance. Milestone I's "several
+strategies are viable" passes for the first time.
+
+**What it cost.** Two things got worse and neither should be buried:
+
+The four-minute leader now converts at 61.3%, down from 71.3%. Leads are larger
+but less decisive, which is the direct consequence of a system where nobody can
+corner the field. Whether that reads as healthy comeback potential or as
+economic advantage failing to pay is a judgement for the 20 games.
+
+Matches ending in takeover fell from 81% to 55%; the rest go to the whistle on
+valuation. The endgame is less often the thing that finishes a match.
+
+**Also worth knowing.** Reserves finish at about 28% remaining with 7.5 of 12
+deposits worked out, so depletion genuinely bites rather than being decoration.
+Pivots settled at 9.3 per company, roughly half the pre-field 16, because a
+company that holds good ground has less reason to move — a real design
+consequence rather than a regression.
+
+**Unfinished.** The player's Build button still auto-picks the best open deposit
+of the right kind. That is a placeholder: choosing which deposit to take is the
+most interesting decision the field adds, and the board needs to present it.

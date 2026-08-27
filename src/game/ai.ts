@@ -2,9 +2,12 @@ import { GAME_CONFIG, BUILDING_LIST } from './config';
 import { nextFloat } from './rng';
 import { consumptionRates, productionRates } from './production';
 import { externalDemandRate, quoteBuy } from './market';
+import { claimCostFor, getSite, isExhausted, lifeSeconds, needsSite, openSites } from './field';
+import { extractedBy } from './field';
 import {
   build,
   canUpgradeHq,
+  demolish,
   companyBuy,
   companySell,
   freeSlotIndex,
@@ -15,7 +18,7 @@ import {
   upgradeHq,
 } from './company';
 import { buyShare, publicFloat, quoteShare, sharesHeld } from './stocks';
-import type { BuildingType, Commodity, Company, GameState } from './types';
+import type { BuildingType, Commodity, Company, GameState, Site } from './types';
 import { COMMODITIES } from './types';
 
 /**
@@ -43,7 +46,7 @@ function horizonPrice(
 ): number {
   const k = state.tunables.tradeImpact;
   const H = GAME_CONFIG.ai.supplyHorizonSeconds;
-  const own = productionRates(company)[commodity] ?? 0;
+  const own = productionRates(company, state)[commodity] ?? 0;
   const used = consumptionRates(company)[commodity] ?? 0;
   const external = externalDemandRate(state, commodity);
 
@@ -71,14 +74,17 @@ function scoreCandidate(
   state: GameState,
   company: Company,
   type: BuildingType,
-  opts: { existing?: boolean; replacing?: BuildingType } = {},
+  opts: { existing?: boolean; replacing?: BuildingType; site?: Site | null } = {},
 ): number {
   const def = GAME_CONFIG.buildings[type];
   const strategy = company.strategy;
+  const site = opts.site ?? null;
+  const yieldRate = site ? site.yield : 1;
   let score = 0;
 
   for (const [c, rate] of Object.entries(def.outputs) as [Commodity, number][]) {
-    score += rate * horizonPrice(state, company, c, opts.existing ? 0 : rate);
+    const effective = rate * yieldRate;
+    score += effective * horizonPrice(state, company, c, opts.existing ? 0 : effective);
   }
   for (const [c, rate] of Object.entries(def.inputs) as [Commodity, number][]) {
     score -= rate * state.market.price[c];
@@ -86,7 +92,7 @@ function scoreCandidate(
 
   // Risk: inputs this company cannot cover itself have to be bought at whatever
   // the shared market decides, which is the usual way a plan comes apart.
-  const own = productionRates(company);
+  const own = productionRates(company, state);
   let exposedInput = 0;
   for (const [c, rate] of Object.entries(def.inputs) as [Commodity, number][]) {
     exposedInput += Math.max(0, rate - (own[c] ?? 0));
@@ -94,7 +100,16 @@ function scoreCandidate(
   score -= exposedInput * strategy.riskPenaltyPerInput;
 
   if (!opts.existing) {
-    score -= amortizedCapital(company, def.buildCost);
+    // A deposit is bought outright and cannot be resold, so its claim is
+    // capital like any other. A shallow site amortises over its own life rather
+    // than the planning horizon, which is what stops the bot paying prize money
+    // for two minutes of output.
+    let capital = def.buildCost;
+    if (site) capital += claimCostFor(state, site, company.id);
+    const window = site
+      ? Math.min(company.strategy.capitalAmortizeSeconds, Math.max(30, lifeSeconds(site)))
+      : company.strategy.capitalAmortizeSeconds;
+    score -= capital / window;
     if (opts.replacing) {
       // Tearing out a slot only returns the demolish refund; the rest is burned.
       const sunk =
@@ -146,35 +161,79 @@ function sellExcess(state: GameState, company: Company): void {
   }
 }
 
+/**
+ * Best score available for a building type right now, together with the site
+ * that produces it. For a processor there is no site and the pairing is trivial;
+ * for an extractor every open deposit is a different proposition and the bot has
+ * to shop.
+ */
+function bestPairing(
+  state: GameState,
+  company: Company,
+  type: BuildingType,
+  opts: { replacing?: BuildingType; budget?: number } = {},
+): { score: number; site: Site | null } | null {
+  const def = GAME_CONFIG.buildings[type];
+  const budget = opts.budget ?? Infinity;
+
+  if (!needsSite(type)) {
+    if (def.buildCost > budget) return null;
+    return { score: scoreCandidate(state, company, type, { replacing: opts.replacing }), site: null };
+  }
+
+  const commodity = extractedBy(type)!;
+  let best: { score: number; site: Site | null } | null = null;
+  for (const site of openSites(state, commodity)) {
+    if (def.buildCost + claimCostFor(state, site, company.id) > budget) continue;
+    const score = scoreCandidate(state, company, type, { replacing: opts.replacing, site });
+    if (!best || score > best.score) best = { score, site };
+  }
+  return best;
+}
+
 function bestCandidate(
   state: GameState,
   company: Company,
   replacing?: BuildingType,
-): { type: BuildingType; score: number } {
-  let best: { type: BuildingType; score: number } | null = null;
+): { type: BuildingType; score: number; site: Site | null } {
+  let best: { type: BuildingType; score: number; site: Site | null } | null = null;
   for (const type of BUILDING_LIST) {
-    const score = scoreCandidate(state, company, type, { replacing });
-    if (!best || score > best.score) best = { type, score };
+    const pairing = bestPairing(state, company, type, { replacing });
+    if (!pairing) continue;
+    if (!best || pairing.score > best.score) best = { type, score: pairing.score, site: pairing.site };
   }
-  return best!;
+  return best ?? { type: BUILDING_LIST[0], score: -Infinity, site: null };
 }
 
 function manageSlots(state: GameState, company: Company): void {
-  // 1. Fill empty slots, re-scoring after each placement so the bot sees its own
-  //    supply pushing the price down before it commits the next slot.
+  // 0. A worked-out deposit is dead weight. Clear it before anything else and
+  //    without waiting on the churn gate, which exists to stop thrashing rather
+  //    than to protect a building that cannot produce.
+  for (let i = 0; i < company.slots.length; i++) {
+    const slot = company.slots[i];
+    if (!slot || slot.siteId === null) continue;
+    const site = getSite(state, slot.siteId);
+    if (site && isExhausted(site)) {
+      const candidate = bestCandidate(state, company, slot.type);
+      if (candidate.score > 0) replace(state, company, i, candidate.type, candidate.site?.id ?? null);
+      else demolish(state, company, i);
+    }
+  }
+
+  // 1. Fill empty slots, re-scoring after each placement so the bot sees both
+  //    its own supply pushing the price down and the field thinning out before
+  //    it commits the next slot.
   let free = freeSlotIndex(company);
   while (free >= 0) {
-    let picked: BuildingType | null = null;
+    let picked: { type: BuildingType; site: Site | null } | null = null;
     let pickedScore = 0;
     for (const type of BUILDING_LIST) {
-      if (GAME_CONFIG.buildings[type].buildCost > affordableCash(company)) continue;
-      const score = scoreCandidate(state, company, type);
-      if (score > pickedScore) {
-        pickedScore = score;
-        picked = type;
-      }
+      const pairing = bestPairing(state, company, type, { budget: affordableCash(company) });
+      if (!pairing || pairing.score <= pickedScore) continue;
+      pickedScore = pairing.score;
+      picked = { type, site: pairing.site };
     }
-    if (!picked || !build(state, company, picked, free)) break;
+    if (!picked || !build(state, company, picked.type, free, picked.site?.id ?? null)) break;
     free = freeSlotIndex(company);
   }
 
@@ -187,7 +246,10 @@ function manageSlots(state: GameState, company: Company): void {
   let worst = standing[0];
   let worstScore = Infinity;
   for (const entry of standing) {
-    const s = scoreCandidate(state, company, entry.slot!.type, { existing: true });
+    const s = scoreCandidate(state, company, entry.slot!.type, {
+      existing: true,
+      site: getSite(state, entry.slot!.siteId),
+    });
     if (s < worstScore) {
       worstScore = s;
       worst = entry;
@@ -206,7 +268,7 @@ function manageSlots(state: GameState, company: Company): void {
     gain >= GAME_CONFIG.ai.minReplacementGain &&
     relative > GAME_CONFIG.ai.replacementImprovementThreshold
   ) {
-    replace(state, company, worst.index, candidate.type);
+    replace(state, company, worst.index, candidate.type, candidate.site?.id ?? null);
   }
 }
 
@@ -290,9 +352,9 @@ export function runBot(state: GameState, companyId: string): void {
 export function botScoreboard(
   state: GameState,
   company: Company,
-): { type: BuildingType; score: number }[] {
-  return BUILDING_LIST.map((type) => ({
-    type,
-    score: scoreCandidate(state, company, type),
-  })).sort((a, b) => b.score - a.score);
+): { type: BuildingType; score: number; site: Site | null }[] {
+  return BUILDING_LIST.map((type) => {
+    const pairing = bestPairing(state, company, type);
+    return { type, score: pairing?.score ?? Number.NEGATIVE_INFINITY, site: pairing?.site ?? null };
+  }).sort((a, b) => b.score - a.score);
 }

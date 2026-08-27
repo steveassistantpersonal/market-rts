@@ -6,6 +6,10 @@
 export const COMMODITIES = ['ore', 'water', 'power', 'metal', 'food'] as const;
 export type Commodity = (typeof COMMODITIES)[number];
 
+/** Commodities that come out of the ground and therefore need a site. */
+export const EXTRACTABLE = ['ore', 'water', 'power'] as const;
+export type Extractable = (typeof EXTRACTABLE)[number];
+
 export const BUILDING_TYPES = [
   'oreMine',
   'waterPump',
@@ -32,6 +36,25 @@ export interface Building {
   builtAt: number;
   /** True when the last tick could not source or afford its inputs. */
   starved: boolean;
+  /** Extraction site this building works, for extractors. Null for processors. */
+  siteId: number | null;
+}
+
+/**
+ * One place a raw commodity can be taken out of the ground.
+ *
+ * `yield` scales the extractor's output rate; `reserve` is how many units are
+ * left in it. The two are drawn independently, so a site can be rich and
+ * shallow, poor and deep, or either extreme of both — which is the decision the
+ * field is there to create.
+ */
+export interface Site {
+  id: number;
+  commodity: Extractable;
+  yield: number;
+  reserve: number;
+  initialReserve: number;
+  claimedBy: string | null;
 }
 
 export type Slot = Building | null;
@@ -164,6 +187,8 @@ export interface GameState {
   time: number;
   tick: number;
   market: MarketState;
+  /** The extraction field. Sites are claimed, worked and exhausted; never restored. */
+  sites: Site[];
   companies: Company[];
   shares: ShareLedger;
   tunables: Tunables;

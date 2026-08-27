@@ -62,6 +62,13 @@ instruments rather than game features.
     slippage twice.
 - Each slot can be built, replaced or demolished. The coloured edge shows whether
   the recipe is profitable, unprofitable, or stalled for want of inputs.
+- **Extraction sites.** Ore Mines, Water Pumps and Power Plants need a deposit to
+  work: a commodity, a yield multiplier, a finite reserve, and a claim price.
+  Processors do not. Deposits are dealt by the seed, so what is even buildable
+  differs match to match, and they run out, so the cost of extraction rises as
+  the match goes on. Each further deposit you hold costs more than the last.
+  Note the Build button currently auto-picks the best open deposit; choosing one
+  yourself is the next piece of work.
 - Shares: buy your own as defence, buy the rival's as attack. Three of a rival's
   five ends the match. A takeover costs more than a company starts with, so the
   endgame opens once someone's economy has produced enough to afford one, not on
@@ -80,6 +87,7 @@ src/
     market.ts        shared prices, slippage, external demand, telemetry
     production.ts    recipes, auto-buying inputs, passive consumption, margins
     company.ts       cash, inventory, slots, valuation, HQ upgrades
+    field.ts         extraction sites: claims, yields, reserves, depletion
     orders.ts        standing sell orders
     stocks.ts        share ledger, pricing, buybacks, takeover
     ai.ts            bot V1, driven by per-company strategy weights
@@ -119,7 +127,7 @@ Every number lives in `src/game/config.ts`. Values marked `SPEC` are verbatim
 from `BUILD_SPEC.md`; values marked `TUNED` were changed after batch simulation
 and carry the original figure and the reason in a comment.
 
-At the committed config, `npm run verify` passes 27/27, four of which are
+At the committed config, `npm run verify` passes 28/28, five of which are
 explicitly labelled proxies for criteria that TASKS.md states qualitatively.
 Across 120 evenly matched bot games every match reaches a result, 79 by takeover
 with a median at 8.4 minutes, and none resolves before the economy has run. The
@@ -134,9 +142,11 @@ gap, which makes them useless for judging whether a strategy is dominant, so use
 
 Standing orders are off by default and do no work when disabled.
 
-The known failure is strategic viability: `npm run archetypes` shows a 40.5 point
-spread between the strongest and weakest strategies, with four of six outside a
-healthy band. `docs/BALANCE.md` has the method I would use on it.
+Strategic viability now passes: over 720 matches the six strategies sit inside a
+12.1 point spread, all between 43.8% and 55.8%, which is about what six equal
+strategies would produce at that sample. Getting there took the extraction field
+plus escalating claim costs, and it cost some leader conversion; finding 14 in
+`docs/FINDINGS.md` has the before and after and the honest downsides.
 
 ## Not implemented
 
